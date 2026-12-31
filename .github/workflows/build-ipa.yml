@@ -1,0 +1,80 @@
+name: Build IPA Super7Nro
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - name: Check and unpack the Unity export
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f Unity-iPhone.xcodeproj/project.pbxproj ]]; then
+            if [[ -f GitHub-Upload/SHA256SUMS ]]; then cd GitHub-Upload; fi
+            if [[ ! -s SHA256SUMS ]]; then
+              echo "::error::Upload SHA256SUMS and all Unity.tar.gz.XXX parts to the repository."
+              exit 1
+            fi
+            shasum -a 256 -c SHA256SUMS
+            mkdir "$RUNNER_TEMP/unity"
+            while read -r _ part; do
+              cat "$part"
+            done < SHA256SUMS | tar -xzf - -C "$RUNNER_TEMP/unity"
+            cd "$RUNNER_TEMP/unity"
+          fi
+          test -s Unity-iPhone.xcodeproj/xcshareddata/xcschemes/Unity-iPhone.xcscheme
+          for lib in Libraries/libiPhone-lib.a Libraries/libil2cpp.a Libraries/baselib.a; do
+            xcrun lipo "$lib" -verify_arch arm64
+          done
+          tools=Il2CppOutputProject/IL2CPP/build/deploy_arm64
+          chmod +x "$tools/il2cpp" "$tools/bee_backend/mac-arm64/bee_backend"
+          echo "PROJECT_ROOT=$PWD" >> "$GITHUB_ENV"
+
+      - name: Build Release for iPhone without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_ROOT"
+          xcodebuild -version
+          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            ENABLE_USER_SCRIPT_SANDBOXING=NO VALIDATE_PRODUCT=NO \
+            -quiet build
+
+      - name: Verify and package the device app
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          app="DerivedData/Build/Products/Release-iphoneos/Super7Nro.app"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          xcrun lipo "$app/$exe" -verify_arch arm64
+          xcrun lipo "$app/Frameworks/UnityFramework.framework/UnityFramework" -verify_arch arm64
+          test -s "$app/Data/Managed/Metadata/global-metadata.dat"
+          mkdir Payload
+          ditto "$app" "Payload/Super7Nro.app"
+          zip -qry Super7Nro-unsigned.ipa Payload
+          unzip -tq Super7Nro-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/Super7Nro-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
