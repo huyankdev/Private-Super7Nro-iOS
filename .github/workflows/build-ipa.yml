@@ -2,13 +2,22 @@ name: Build IPA Super7Nro
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS build host (both build for arm64 iPhones)
+        type: choice
+        required: true
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
@@ -39,8 +48,11 @@ jobs:
           for lib in Libraries/libiPhone-lib.a Libraries/libil2cpp.a Libraries/baselib.a; do
             xcrun lipo "$lib" -verify_arch arm64
           done
-          tools=Il2CppOutputProject/IL2CPP/build/deploy_arm64
-          chmod +x "$tools/il2cpp" "$tools/bee_backend/mac-arm64/bee_backend"
+          host=$(uname -m)
+          bee=$host
+          if [[ "$host" == x86_64 ]]; then bee=x64; fi
+          tools="Il2CppOutputProject/IL2CPP/build/deploy_$host"
+          chmod +x "$tools/il2cpp" "$tools/bee_backend/mac-$bee/bee_backend"
           echo "PROJECT_ROOT=$PWD" >> "$GITHUB_ENV"
 
       - name: Build Release for iPhone without signing
